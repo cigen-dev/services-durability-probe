@@ -94,7 +94,7 @@ jobs:
         env:
           MYSQL_DATABASE: test
           MYSQL_PASSWORD: app
-          MYSQL_ROOT_PASSWORD: 'p w$x"q`y #z'
+          MYSQL_ROOT_PASSWORD: p w$x`y &z!
           MYSQL_USER: app
         ports:
         - '3306'
