@@ -1,0 +1,76 @@
+provider: github
+workflows:
+  ci:
+    github:
+      on:
+        push:
+          branches: [main]
+        workflow_dispatch: {}
+    jobs:
+      postgres-redis-mysql:
+        modules:
+          - services:
+              postgres: "17"
+              redis: "7.4"
+              mysql:
+                version: "8.4"
+                env:
+                  MYSQL_USER: app
+                  MYSQL_PASSWORD: app
+                  MYSQL_ROOT_PASSWORD: "p w'$x\"q`y"
+        steps:
+          - name: Print the settings
+            run: |
+              set -eux
+              docker exec ${{ job.services.postgres.id }} psql -U postgres -tA -c 'SHOW fsync' -c 'SHOW synchronous_commit' -c 'SHOW full_page_writes'
+              docker exec ${{ job.services.mysql.id }} mysql -uapp -papp -N -e 'SELECT @@innodb_flush_log_at_trx_commit, @@sync_binlog, @@innodb_doublewrite'
+              docker exec ${{ job.services.redis.id }} redis-cli CONFIG GET save
+              docker exec ${{ job.services.redis.id }} redis-cli CONFIG GET appendonly
+              docker inspect --format '{{.Config.Healthcheck.Test}}' ${{ job.services.mysql.id }}
+      mariadb-valkey:
+        modules:
+          - services:
+              redis: { image: "valkey/valkey:9" }
+              mysql:
+                image: "mariadb:11.4"
+                env:
+                  MYSQL_USER: app
+                  MYSQL_PASSWORD: app
+                  MARIADB_ROOT_PASSWORD: "m@ria $HOME 'x'"
+        steps:
+          - name: Print the settings
+            run: |
+              set -eux
+              docker exec ${{ job.services.mysql.id }} mariadb -uapp -papp -N -e 'SELECT @@innodb_flush_log_at_trx_commit, @@sync_binlog, @@innodb_doublewrite'
+              docker exec ${{ job.services.redis.id }} redis-cli CONFIG GET save
+              docker exec ${{ job.services.redis.id }} redis-cli CONFIG GET appendonly
+      mysql-latest-empty-root:
+        modules:
+          - services:
+              mysql:
+                image: "mysql:latest"
+                env:
+                  MYSQL_USER: app
+                  MYSQL_PASSWORD: app
+                  MYSQL_ROOT_PASSWORD: ""
+                  MYSQL_ALLOW_EMPTY_PASSWORD: "yes"
+        steps:
+          - name: Print the settings
+            run: |
+              set -eux
+              docker exec ${{ job.services.mysql.id }} mysql --version
+              docker exec ${{ job.services.mysql.id }} mysql -uapp -papp -N -e 'SELECT @@innodb_flush_log_at_trx_commit, @@sync_binlog, @@innodb_doublewrite'
+      redis-password:
+        steps:
+          - name: Redis that asks for a password, with REDISCLI_AUTH in its environment
+            run: |
+              set -eux
+              docker run -d --name pw -e REDISCLI_AUTH=s3cret redis:7.4 redis-server --requirepass s3cret
+              check="redis-cli -h 127.0.0.1 -p 6379 ping && { [ -f /tmp/cigen-durability-off ] || { redis-cli -h 127.0.0.1 -p 6379 config set save '' | grep -qx OK && redis-cli -h 127.0.0.1 -p 6379 config set appendonly no | grep -qx OK && touch /tmp/cigen-durability-off; }; }"
+              for i in $(seq 1 30); do docker exec pw sh -c "$check" && break; sleep 1; done
+              docker exec pw redis-cli CONFIG GET save
+              docker exec pw redis-cli CONFIG GET appendonly
+              # Without REDISCLI_AUTH the check can't change anything.
+              docker run -d --name nopw redis:7.4 redis-server --requirepass s3cret
+              sleep 3
+              if docker exec nopw sh -c "$check"; then echo "unexpected: passed without a password"; exit 1; else echo "fails without REDISCLI_AUTH, as documented"; fi
