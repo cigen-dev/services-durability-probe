@@ -1,0 +1,73 @@
+# Hand-written probe for cigen issue 541: durability flags as a GitHub service container's `command`.
+name: command
+on:
+  push:
+    branches: [command-541]
+  workflow_dispatch: {}
+jobs:
+  redis:
+    runs-on: ubuntu-latest
+    services:
+      single:
+        image: redis:7.4
+        command: --save '' --appendonly no
+        ports: ['6379']
+      double:
+        image: redis:7.4
+        command: --save "" --appendonly no
+        ports: ['6379']
+      named:
+        image: redis:7.4
+        command: redis-server --save "" --appendonly no
+        ports: ['6379']
+      valkey_named:
+        image: valkey/valkey:9
+        command: redis-server --save "" --appendonly no
+        ports: ['6379']
+      valkey_flags:
+        image: valkey/valkey:9
+        command: --save "" --appendonly no
+        ports: ['6379']
+    steps:
+      - name: Print the settings
+        run: |
+          for s in single double named valkey_named valkey_flags; do
+            id=$(docker ps -aq --filter "label=com.github.actions.service" --filter "network-alias=$s" | head -1)
+            echo "== $s"; docker inspect --format '{{.State.Status}} {{json .Args}}' "$(docker ps -aq | while read c; do docker inspect --format '{{.Id}} {{range $k,$v := .NetworkSettings.Networks}}{{join $v.Aliases ","}}{{end}}' $c; done | awk -v s="$s" '$2 ~ "(^|,)"s"(,|$)" {print $1}')" || true
+          done
+          docker ps -a --format '{{.Names}} {{.Image}} {{.Status}}'
+          for id in ${{ job.services.single.id }} ${{ job.services.double.id }} ${{ job.services.named.id }} ${{ job.services.valkey_named.id }} ${{ job.services.valkey_flags.id }}; do
+            echo "== $id"; docker inspect --format '{{.Config.Image}} {{json .Config.Cmd}} {{.State.Status}}' $id
+            docker exec $id sh -c 'c=$(command -v redis-cli || command -v valkey-cli); $c CONFIG GET save; $c CONFIG GET appendonly' || docker logs $id 2>&1 | tail -5
+          done
+  sql:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env: { POSTGRES_PASSWORD: postgres }
+        command: -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+        options: --health-cmd "pg_isready -h 127.0.0.1 -p 5432" --health-interval 2s --health-timeout 5s --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env: { MYSQL_RANDOM_ROOT_PASSWORD: "yes", MYSQL_USER: app, MYSQL_PASSWORD: app }
+        command: --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 --innodb-doublewrite=OFF
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -P 3306 --silent" --health-interval 2s --health-timeout 5s --health-retries 30
+      mysqllatest:
+        image: mysql:latest
+        env: { MYSQL_ROOT_PASSWORD: root, MYSQL_USER: app, MYSQL_PASSWORD: app }
+        command: --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 --innodb-doublewrite=OFF
+        options: --health-cmd "mysqladmin ping -h 127.0.0.1 -P 3306 --silent" --health-interval 2s --health-timeout 5s --health-retries 30
+      mariadb:
+        image: mariadb:11.4
+        env: { MARIADB_ROOT_PASSWORD_HASH: "*81F5E21E35407D884A6CD4A731AEBFB6AF209E1B", MYSQL_USER: app, MYSQL_PASSWORD: app }
+        command: --innodb-flush-log-at-trx-commit=0 --sync-binlog=0 --innodb-doublewrite=OFF
+        options: --health-cmd "mariadb-admin ping -h 127.0.0.1 -P 3306 --silent" --health-interval 2s --health-timeout 5s --health-retries 30
+    steps:
+      - name: Print the settings
+        run: |
+          set -x
+          docker exec ${{ job.services.postgres.id }} psql -U postgres -tA -c 'SHOW fsync' -c 'SHOW synchronous_commit' -c 'SHOW full_page_writes'
+          docker exec ${{ job.services.mysql.id }} mysql -uapp -papp -N -e 'SELECT VERSION(), @@innodb_flush_log_at_trx_commit, @@sync_binlog, @@innodb_doublewrite'
+          docker exec ${{ job.services.mysqllatest.id }} mysql -uapp -papp -N -e 'SELECT VERSION(), @@innodb_flush_log_at_trx_commit, @@sync_binlog, @@innodb_doublewrite'
+          docker exec ${{ job.services.mariadb.id }} mariadb -uapp -papp -N -e 'SELECT VERSION(), @@innodb_flush_log_at_trx_commit, @@sync_binlog, @@innodb_doublewrite'
